@@ -1,0 +1,18 @@
+[Unit]
+Description=Sarkar private server management dashboard
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/sarkar-control
+EnvironmentFile=/etc/sarkar-control.env
+ExecStart=/opt/sarkar-control/.venv/bin/python /opt/sarkar-control/app.py
+Restart=on-failure
+RestartSec=5
+KillMode=control-group
+UMask=0077
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

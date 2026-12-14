@@ -1,0 +1,56 @@
+const {chromium}=require('playwright');
+const fs=require('fs');
+const {spawn}=require('child_process');
+let server;
+process.on('exit',()=>{if(server)server.kill('SIGTERM')});
+(async()=>{
+ server=spawn('python3',['tests/ui_server.py'],{stdio:['ignore','ignore','inherit']});
+ for(let i=0;i<50;i++){
+  try{const r=await fetch('http://127.0.0.1:8791/healthz');if(r.ok)break}catch{}
+  if(i===49)throw Error('UI test server did not start');
+  await new Promise(r=>setTimeout(r,200));
+ }
+ const packed=require(process.env.CONTROL_TEST_CHROMIUM_MODULE||'@sparticuz/chromium');
+ const browser=await chromium.launch({executablePath:await packed.executablePath(),headless:true,args:packed.args.filter(a=>a!=='--disable-web-security')});
+ const context=await browser.newContext({viewport:{width:1440,height:1000}});
+ const page=await context.newPage();const errors=[];
+ page.on('pageerror',e=>errors.push(e.message));
+ page.on('console',m=>{if(m.type()==='error'&&/Content Security Policy|Refused to/.test(m.text()))errors.push(m.text())});
+ await page.goto('http://127.0.0.1:8791/');
+ await page.locator('#login').waitFor({state:'visible'});
+ await page.locator('#password').fill('test-only-console-password');
+ await page.getByRole('button',{name:'Unlock dashboard'}).click();
+ await page.locator('#dashboard').waitFor({state:'visible'});
+ await page.locator('#cpu').filter({hasText:/\d/}).waitFor();
+ await page.screenshot({path:'overview-desktop.png',fullPage:true});
+ await page.getByRole('button',{name:'Files & Backups'}).click();
+ await page.locator('.filename').filter({hasText:'README.md'}).click();
+ await page.locator('#editor').fill('# Updated from the browser\n');
+ await page.getByRole('button',{name:'Save Changes'}).click();
+ await page.locator('#toast').filter({hasText:'Saved.'}).waitFor();
+ await page.screenshot({path:'files-desktop.png',fullPage:true});
+ const row=page.locator('#file-list tr').filter({hasText:'README.md'});
+ page.once('dialog',d=>d.accept());await row.getByRole('button',{name:'Trash',exact:true}).click();
+ await page.locator('#show-trash').click();
+ await page.getByRole('button',{name:'Restore',exact:true}).click();
+ await page.locator('.filename').filter({hasText:'README.md'}).waitFor();
+ await page.getByRole('button',{name:'Terminal',exact:false}).first().click();
+ await page.getByRole('button',{name:'Connect',exact:true}).click();
+ await page.locator('#term-state').filter({hasText:'Connected'}).waitFor();
+ await page.locator('.xterm-helper-textarea').focus();
+ await page.keyboard.type("printf 'BROWSER_%s\\n' 'TERMINAL_OK'");await page.keyboard.press('Enter');
+ await page.waitForFunction(()=>document.querySelector('#terminal').innerText.includes('BROWSER_TERMINAL_OK'));
+ await page.screenshot({path:'terminal-desktop.png',fullPage:true});
+ await page.getByRole('button',{name:'Disconnect',exact:true}).click();
+ await page.setViewportSize({width:390,height:844});
+ await page.getByRole('button',{name:'Overview',exact:false}).click();
+ await page.screenshot({path:'overview-mobile.png',fullPage:true});
+ const overflow=await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth);
+ if(overflow)throw Error('Mobile page has horizontal overflow');
+ await page.getByRole('button',{name:'Files & Backups'}).click();
+ await page.screenshot({path:'files-mobile.png',fullPage:true});
+ if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw Error('Mobile file page overflow');
+ if(errors.length)throw Error(errors.join('\n'));
+ fs.writeFileSync('ui-test-result.json',JSON.stringify({passed:true,checks:['login','desktop overview metrics','file edit save','trash restore','interactive browser terminal','mobile overview','mobile files','no uncaught JavaScript errors']},null,2));
+ await browser.close();server.kill('SIGTERM');console.log('Browser UI checks passed');
+})().catch(e=>{console.error(e);process.exit(1)});
